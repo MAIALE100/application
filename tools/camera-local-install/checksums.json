@@ -1,0 +1,12 @@
+{
+  "flecity_camera/fxmanifest.lua": "05bbac9c98aeb17fe51b678ef88b85fa5968a3795781f1c584771b0d45877167",
+  "flecity_camera/config.lua": "9c205dc5b30e72ca211e2632185fb527b4a175538e2a6ab4252ba442c2e611dc",
+  "flecity_camera/shared/settings.lua": "1445aca1731b3c7aa5f18f82c690da4d49c430cdbbea63b63c4199ad17693539",
+  "flecity_camera/client/effects.lua": "86838637a8394a6bd65cf6c593194fee72910d09b020558f6efb81c8d2e10bfd",
+  "flecity_camera/client/standalone.lua": "68b014b5815df0e19466644b9720f0d6b86d24e68b440c2445044844e2093dc8",
+  "flecity_camera/web/index.html": "8f09f91c0365fe937298a35044a63d2ebcffe845901577da600f3baee97765e8",
+  "flecity_camera/web/app.css": "6c9fba95b36b46393ef636266098014ae494294a8f9693b5b45e7ba6cb724635",
+  "flecity_camera/web/app.js": "fd298edafe83575fbd4a4f8fb6ebfb8ac1c42e57d53fd0792295246c586f6265",
+  "flecity_camera/web/gallery.js": "029009ecc6d8c3667eac87fde74d75fb483e24d4c2ee0f4035274a37d7421f1a",
+  "flecity_camera/README.md": "de339aba5bfaa615677cb641464fd73ac4ee8aa08972e74368acc8a7e3cccc05"
+}

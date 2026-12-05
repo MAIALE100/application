@@ -1,0 +1,37 @@
+name: Camera CI
+on:
+  push:
+    branches: [base/workspace-dev]
+    paths: ['flecity_camera/**', '.github/workflows/camera-ci.yml']
+  pull_request:
+    paths: ['flecity_camera/**', '.github/workflows/camera-ci.yml']
+permissions:
+  contents: read
+jobs:
+  camera-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Lua syntax and runtime contracts
+        run: |
+          find flecity_camera -name '*.lua' -print0 | xargs -0 -r -n1 luac5.4 -p
+          lua5.4 flecity_camera/tests/runtime.lua
+      - name: JavaScript syntax
+        run: |
+          node --check flecity_camera/web/app.js
+          node --check flecity_camera/web/gallery.js
+          node --check flecity_camera/tests/browser.mjs
+      - name: Browser and device-local gallery
+        run: |
+          if command -v google-chrome >/dev/null; then
+            export CHROMIUM_BIN=google-chrome
+          else
+            export CHROMIUM_BIN=chromium
+          fi
+          node flecity_camera/tests/browser.mjs

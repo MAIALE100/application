@@ -13,7 +13,10 @@
         <div class="eyebrow">FLECITY WORKSPACE</div>
         <h1>BASE</h1>
       </div>
-      <button id="refreshBtn" class="icon-button" aria-label="更新">↻</button>
+      <div class="row">
+        <button id="screenOpenBtn" class="secondary small" type="button">大画面</button>
+        <button id="refreshBtn" class="icon-button" aria-label="更新">↻</button>
+      </div>
     </header>
 
     <section id="workspaceStrip" class="workspace-strip"></section>
@@ -37,11 +40,11 @@
     <form method="dialog" id="modalForm">
       <header class="modal-head">
         <h2 id="modalTitle">入力</h2>
-        <button value="cancel" class="icon-button">×</button>
+        <button value="cancel" formnovalidate class="icon-button">×</button>
       </header>
       <div id="modalBody"></div>
       <div class="modal-actions">
-        <button value="cancel" class="secondary">キャンセル</button>
+        <button value="cancel" formnovalidate class="secondary">キャンセル</button>
         <button id="modalSave" value="default" class="primary">保存</button>
       </div>
     </form>

@@ -1,6 +1,24 @@
 local RESOURCE = GetCurrentResourceName()
 local APP = FlecityBaseConfig.App
 local cacheBust = tostring(GetGameTimer())
+local expanded, screenSerial = nil, 0
+
+local function closeScreen(restorePhone)
+    if not expanded then return end
+    local owned = expanded.ready
+    expanded = nil
+    SendNUIMessage({type='baseScreenHide'})
+    if owned then
+        SetNuiFocus(false, false)
+        SetNuiFocusKeepInput(false)
+    end
+    if restorePhone and GetResourceState('lb-phone') == 'started' then
+        CreateThread(function()
+            pcall(function() exports['lb-phone']:ToggleOpen(true) end)
+            pcall(function() exports['lb-phone']:SendCustomAppMessage(APP.identifier, {type='baseScreenReturn'}) end)
+        end)
+    end
+end
 
 local function appData()
     return {
@@ -68,8 +86,15 @@ AddEventHandler('onResourceStart', function(resource)
 end)
 
 AddEventHandler('onResourceStop', function(resource)
-    if resource ~= RESOURCE or GetResourceState('lb-phone') ~= 'started' then return end
+    if resource == 'lb-phone' then closeScreen(false); return end
+    if resource ~= RESOURCE then return end
+    closeScreen(false)
+    if GetResourceState('lb-phone') ~= 'started' then return end
     pcall(function() exports['lb-phone']:RemoveCustomApp(APP.identifier) end)
+end)
+
+AddEventHandler('onClientResourceStop', function(resource)
+    if resource == 'lb-phone' or resource == RESOURCE then closeScreen(false) end
 end)
 
 local callbackMap = {
@@ -93,6 +118,8 @@ local callbackMap = {
     noteDelete = 'flecity_base:noteDelete',
     notePin = 'flecity_base:notePin',
     stockList = 'flecity_base:stockList',
+    stockCategoryCreate = 'flecity_base:stockCategoryCreate',
+    stockCategoryDelete = 'flecity_base:stockCategoryDelete',
     stockFieldsList = 'flecity_base:stockFieldsList',
     stockFieldCreate = 'flecity_base:stockFieldCreate',
     stockFieldToggle = 'flecity_base:stockFieldToggle',
@@ -117,6 +144,43 @@ local callbackMap = {
 RegisterNUICallback('flecityBase:callback', function(data, cb)
     if type(data) ~= 'table' then return cb({ok=false, error='INVALID_REQUEST'}) end
     local action = tostring(data.action or '')
+    local surface = data.surface == 'expanded' and 'expanded' or 'phone'
+    local lease = tostring(data.lease or '')
+    local payload = type(data.payload) == 'table' and data.payload or {}
+
+    if action == 'screenOpen' then
+        if surface ~= 'phone' or expanded or GetResourceState('lb-phone') ~= 'started' then
+            return cb({ok=false, error='SCREEN_UNAVAILABLE'})
+        end
+        local workspaceId = math.tointeger(tonumber(payload.workspaceId) or 0)
+        if not workspaceId or workspaceId < 1 then return cb({ok=false, error='INVALID_REQUEST'}) end
+        local tabs = {overview=true, memo=true, stock=true, tasks=true, money=true, members=true}
+        local tab = tabs[payload.tab] and payload.tab or 'overview'
+        screenSerial = screenSerial + 1
+        expanded = {lease=tostring(GetGameTimer())..'-'..screenSerial, ready=false}
+        local currentLease = expanded.lease
+        SendNUIMessage({type='baseScreenOpen', lease=currentLease, workspaceId=workspaceId, tab=tab})
+        SetTimeout(8000, function()
+            if expanded and expanded.lease == currentLease and not expanded.ready then closeScreen(true) end
+        end)
+        return cb({ok=true, lease=currentLease})
+    end
+    if action == 'screenReady' or action == 'screenClose' then
+        if surface ~= 'expanded' or not expanded or expanded.lease ~= lease then
+            return cb({ok=false, error='STALE_SCREEN'})
+        end
+        if action == 'screenClose' then closeScreen(true); return cb({ok=true}) end
+        if not expanded.ready then
+            expanded.ready = true
+            SetNuiFocus(true, true)
+            SetNuiFocusKeepInput(false)
+        end
+        return cb({ok=true})
+    end
+    if (expanded and (surface ~= 'expanded' or expanded.lease ~= lease)) or
+        (not expanded and surface == 'expanded') then
+        return cb({ok=false, error='APP_SUSPENDED'})
+    end
 
     if action == 'bridgePing' then
         return cb({
@@ -131,7 +195,7 @@ RegisterNUICallback('flecityBase:callback', function(data, cb)
     if not callbackName then return cb({ok=false, error='UNKNOWN_ACTION'}) end
 
     local ok, result = pcall(function()
-        return exports['lb-phone']:AwaitCallback(callbackName, type(data.payload) == 'table' and data.payload or {})
+        return exports['lb-phone']:AwaitCallback(callbackName, payload)
     end)
 
     if not ok then

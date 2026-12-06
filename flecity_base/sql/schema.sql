@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS flecity_base_stock_items (
     REFERENCES flecity_base_workspaces(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS flecity_base_stock_categories (
+  workspace_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(64) NOT NULL,
+  created_by VARCHAR(64) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (workspace_id, name),
+  CONSTRAINT fk_base_stock_category_workspace FOREIGN KEY (workspace_id)
+    REFERENCES flecity_base_workspaces(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS flecity_base_stock_movements (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   workspace_id BIGINT UNSIGNED NOT NULL,

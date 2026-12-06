@@ -1,5 +1,6 @@
 -- Run from repository root: lua5.4 flecity_base/tests/custom-fields.lua
 -- Mock query results, not a replacement for oxmysql/MariaDB integration tests.
+dofile('flecity_base/server/database.lua')
 dofile('flecity_base/server/custom_fields.lua')
 local F = FlecityBaseCustom
 local fields = {
@@ -55,17 +56,17 @@ assert(not F.WriteValues(function() return nil end,7,8,updates))
 assert(not F.WriteValues(function() return false end,7,8,updates))
 assert(F.WriteValues(function() return {affectedRows=1} end,7,8,updates))
 
--- startTransaction passes raw row arrays / ResultSetHeader tables.
+-- startTransaction passes mysql2 [rows, fields] tuples.
 -- Verify callback rollback and committed=false do not report a created field.
 local committed, insertResult = true, {insertId=9, affectedRows=1}
 MySQL.startTransaction = function(callback)
     local step = 0
     local result = callback(function()
         step = step + 1
-        if step == 1 then return {{id=7}} end
-        if step == 2 then return {{total=0}} end
-        if step == 3 then return {} end
-        return insertResult
+        if step == 1 then return {{{id=7}}, {}} end
+        if step == 2 then return {{{total=0}}, {}} end
+        if step == 3 then return {{}, {}} end
+        return insertResult and {insertResult, {}} or insertResult
     end)
     return committed and result == true
 end
@@ -81,7 +82,6 @@ insertResult = nil
 id, err = F.CreateField(7,'保管場所','text')
 assert(id == nil and err == 'SERVER_ERROR')
 -- Missing either optional-field table must fail the database selftest.
-dofile('flecity_base/server/database.lua')
 for _, missing in ipairs({'flecity_base_stock_fields', 'flecity_base_stock_values'}) do
     MySQL.scalar = {await=function(sql, args)
         if sql:find('information_schema.TABLES',1,true) and args[1] == missing then return 0 end

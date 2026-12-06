@@ -15,6 +15,30 @@ results, commit failure, and missing custom-field tables in the DB selftest.
 It does not execute oxmysql, SQL transactions, or multiplayer concurrency.
 See `CI_REVIEW_2026-10-30.md` for the current CI startup blocker and verification.
 
+## Invite and large-screen checks without a FiveM client
+
+Run `lua5.4 flecity_base/tests/invite-transaction.lua` to execute the real invite
+handlers with oxmysql's `[rows, fields]` transaction response shape. This covers
+invite creation, acceptance, and rollback on a failed acceptance. It does not
+connect to MariaDB or prove simultaneous player behavior.
+
+Run `node flecity_base/tests/web-invites.mjs` with Playwright available (or set
+`FLECITY_PLAYWRIGHT_MODULE` to its absolute `index.mjs` path). This starts a
+loopback-only static server and uses synthetic BASE API responses to check the
+invite inbox, join navigation, mobile layout, and large-screen layout. Set
+`FLECITY_SCREENSHOT_DIR` to an existing directory to save screenshots. It does
+not contact LB Phone or the live FiveM server.
+
+Run `lua5.4 flecity_base/tests/client-screen.lua` to exercise the actual client
+bridge with mocked FiveM and LB Phone functions. It checks focus ownership,
+phone callback suspension, stale screen leases, timeout, return, and resource
+stop cleanup without starting a game client.
+
+Run `node flecity_base/tests/web-screen.mjs` with the same Playwright setup to
+test the phone's 大画面 button, transparent idle screen host, modal and in-flight
+guards, expanded two-column layout, return button, and Esc. The screen and
+phone APIs are synthetic; this does not prove in-game focus or rendering.
+
 ## Startup
 
 1. Run `base-update.cmd`.

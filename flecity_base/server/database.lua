@@ -1,5 +1,16 @@
 FlecityBaseDatabase = FlecityBaseDatabase or {}
 
+-- oxmysql's startTransaction query callback returns mysql2's [rows, fields]
+-- tuple. Give callers the same rows/result header shape as MySQL.query.await.
+function FlecityBaseDatabase.Transaction(callback)
+    return MySQL.startTransaction(function(rawQuery)
+        return callback(function(sql, params)
+            local result = rawQuery(sql, params)
+            return type(result) == 'table' and result[1] or nil
+        end)
+    end)
+end
+
 local schema = {
 [[CREATE TABLE IF NOT EXISTS flecity_base_workspaces (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -77,6 +88,16 @@ local schema = {
     PRIMARY KEY (id),
     KEY idx_base_stock_workspace (workspace_id, name),
     CONSTRAINT fk_base_stock_workspace FOREIGN KEY (workspace_id)
+        REFERENCES flecity_base_workspaces(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci]],
+
+[[CREATE TABLE IF NOT EXISTS flecity_base_stock_categories (
+    workspace_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    created_by VARCHAR(64) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id, name),
+    CONSTRAINT fk_base_stock_category_workspace FOREIGN KEY (workspace_id)
         REFERENCES flecity_base_workspaces(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci]],
 
@@ -263,6 +284,14 @@ function FlecityBaseDatabase.Ensure()
                 print(('[BASE] database migration added %s.%s'):format(migration.tableName, migration.columnName))
             end
         end
+        -- Keep free-text categories from existing stock items; safe to repeat.
+        MySQL.query.await([[
+            INSERT IGNORE INTO flecity_base_stock_categories (workspace_id, name, created_by)
+            SELECT workspace_id, category, MIN(created_by)
+            FROM flecity_base_stock_items
+            WHERE category <> '' AND category <> 'general'
+            GROUP BY workspace_id, category
+        ]])
         MySQL.query.await([[
             UPDATE flecity_base_notes n
             LEFT JOIN flecity_base_members m
@@ -314,6 +343,7 @@ function FlecityBaseDatabase.Selftest()
         'flecity_base_notes',
         'flecity_base_stock_items',
         'flecity_base_stock_movements',
+        'flecity_base_stock_categories',
         'flecity_base_stock_fields',
         'flecity_base_stock_values',
         'flecity_base_tasks',
@@ -334,4 +364,3 @@ function FlecityBaseDatabase.Selftest()
     end
     return #failures == 0, failures
 end
-

@@ -116,7 +116,7 @@ function F.CreateField(workspaceId, label, kind)
     end
 
     local newId, failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
         local lock = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspaceId})
         if not lock or not lock[1] then return false end
         local count = query('SELECT COUNT(*) AS total FROM flecity_base_stock_fields WHERE workspace_id=?', {workspaceId})

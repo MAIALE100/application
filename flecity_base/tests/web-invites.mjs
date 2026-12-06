@@ -73,6 +73,15 @@ try {
   await page.goto(url);
   await page.locator('[data-tab="members"]').click();
   await page.locator('[data-action="invite"]').click();
+  await page.locator('#modal .modal-actions button[value="cancel"]').click();
+  assert.equal(await page.locator('#modal').evaluate(dialog => dialog.open), false,
+    'Cancel must close an invite with an empty required CSN');
+  await page.locator('[data-action="invite"]').click();
+  await page.locator('#modal .modal-head button[value="cancel"]').click();
+  assert.equal(await page.locator('#modal').evaluate(dialog => dialog.open), false,
+    '× must close an invite with an empty required CSN');
+  assert.equal(sent, '', 'closing the invite must not send it');
+  await page.locator('[data-action="invite"]').click();
   await page.locator('input[name="citizenid"]').fill('INVITEE');
   await page.locator('#modalSave').click();
   assert.equal(sent, 'INVITEE');

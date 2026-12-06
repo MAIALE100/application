@@ -8,6 +8,8 @@ version '0.11.0-dev'
 
 shared_script 'config.lua'
 
+ui_page 'web/screen/index.html'
+
 client_script 'client/main.lua'
 
 server_scripts {

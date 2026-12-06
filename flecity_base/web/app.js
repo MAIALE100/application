@@ -1,4 +1,8 @@
 const resource = typeof GetParentResourceName === "function" ? GetParentResourceName() : "flecity_base";
+const screenParams = new URLSearchParams(location.search);
+const screenSurface = screenParams.get("surface")==="expanded" ? "expanded" : "phone";
+const screenLease = screenSurface==="expanded" ? screenParams.get("lease") || "" : "";
+let pendingRequests = 0;
 
 const state = {
   boot: null,
@@ -13,6 +17,7 @@ const state = {
   memoLimit: 40,
   stock: [],
   stockFields: [],
+  stockCategories: [],
   stockRecent: [],
   stockFilter: "all",
   stockCategory: "all",
@@ -32,6 +37,8 @@ const state = {
   moneySort: "newest",
   moneyLimit: 50,
   showVoidedMoney: false,
+  workspaceRequestId: 0,
+  tabRequestId: 0,
   money: { entries: [], summary: { income: 0, expense: 0, balance: 0 } }
 };
 
@@ -64,13 +71,17 @@ function dateValue(value){
   return Number.isNaN(d.getTime())?null:d;
 }
 
+// Reuse the same Japanese formatter across long task and ledger lists. Creating
+// an Intl.DateTimeFormat for every row is considerably more expensive than
+// formatting with one cached instance. Display semantics remain unchanged.
+const baseDateTimeFormatter = new Intl.DateTimeFormat("ja-JP",{
+  year:"numeric",month:"2-digit",day:"2-digit",
+  hour:"2-digit",minute:"2-digit",hour12:false
+});
 function fmtDateTime(value,fallback=""){
   const d=dateValue(value);
   if(!d) return fallback||String(value??"");
-  return new Intl.DateTimeFormat("ja-JP",{
-    year:"numeric",month:"2-digit",day:"2-digit",
-    hour:"2-digit",minute:"2-digit",hour12:false
-  }).format(d);
+  return baseDateTimeFormatter.format(d);
 }
 
 function inputDateTime(value){
@@ -123,6 +134,12 @@ const errors = {
   INVALID_FORMULA:"計算式を確認してください。",
   INVALID_FORMULA_VARIABLE:"計算式に存在しない入力項目が使われています。",
   BRIDGE_ERROR:"LB Phoneとの通信に失敗しました。",
+  CATEGORY_REQUIRED:"カテゴリ名を入力してください。",
+  CATEGORY_EXISTS:"同じカテゴリはすでに登録されています。",
+  CATEGORY_LIMIT:"登録できるカテゴリは最大64件です。",
+  CATEGORY_IN_USE:"このカテゴリを使用中の在庫があります。先に別カテゴリへ変更してください。",
+  CATEGORY_NOT_FOUND:"カテゴリが見つかりません。画面を更新してください。",
+  CATEGORY_DEFAULT:"「一般」カテゴリは削除できません。",
   SERVER_ERROR:"サーバー処理でエラーが発生しました。"
 };
 
@@ -133,11 +150,12 @@ function status(text, bad=false){
 }
 
 async function api(action, payload={}){
+  pendingRequests++;
   try{
     const res=await fetch(`https://${resource}/flecityBase:callback`,{
       method:"POST",
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({action,payload})
+      body:JSON.stringify({action,payload,surface:screenSurface,lease:screenLease})
     });
     const data=await res.json();
     if(!data?.ok) throw new Error(errors[data?.error] || data?.error || "処理に失敗しました。");
@@ -145,6 +163,8 @@ async function api(action, payload={}){
   }catch(e){
     status(e.message || "通信エラー",true);
     throw e;
+  }finally{
+    pendingRequests--;
   }
 }
 
@@ -301,6 +321,7 @@ function workspacePills(){
 
 function tabButtons(){
   $("#tabs").querySelectorAll("[data-tab]").forEach(b=>{
+    if(b.dataset.tab==="members") b.textContent=`メンバー${state.boot?.invites?.length?` (${state.boot.invites.length})`:""}`;
     b.classList.toggle("active",b.dataset.tab===state.tab);
     b.onclick=()=>{
       state.tab=b.dataset.tab;
@@ -314,6 +335,7 @@ async function bootstrap(preferredId){
   status("BASEを読み込んでいます…");
   const boot=await api("bootstrap");
   state.boot=boot;
+  tabButtons();
   const list=boot.workspaces || [];
   const target=preferredId && list.find(w=>Number(w.id)===Number(preferredId))
     ? Number(preferredId)
@@ -327,14 +349,19 @@ async function bootstrap(preferredId){
 
 function resetListViews(){
   state.memoQuery=""; state.memoCategory="all"; state.memoLimit=40;
-  state.stockQuery=""; state.stockFilter="all"; state.stockCategory="all"; state.stockLimit=50; state.stockFields=[];
+  state.stockQuery=""; state.stockFilter="all"; state.stockCategory="all"; state.stockLimit=50; state.stockFields=[]; state.stockCategories=[];
   state.taskQuery=""; state.taskFilter="all"; state.showCompleted=false; state.taskLimit=50;
   state.moneyQuery=""; state.moneyType="all"; state.moneyCategory="all"; state.showVoidedMoney=false; state.moneyLimit=50;
 }
 
 async function openWorkspace(id){
+  // A slow response from a previously selected workspace must not replace a
+  // newer selection, nor should its in-flight tab request repaint this one.
+  const requestId=++state.workspaceRequestId;
+  ++state.tabRequestId;
   const previousId=selectedWorkspaceId();
   const data=await api("workspaceGet",{workspaceId:id});
+  if(requestId!==state.workspaceRequestId) return;
   state.workspace=data.workspace;
   if(previousId!==null&&Number(previousId)!==Number(id)) resetListViews();
   state.members=data.members || [];
@@ -347,25 +374,46 @@ async function openWorkspace(id){
 async function loadTab(){
   if(!state.workspace) return;
   const id=selectedWorkspaceId();
-  if(state.tab==="overview"){
-    const d=await api("workspaceOverview",{workspaceId:id});
+  const tab=state.tab;
+  const requestId=++state.tabRequestId;
+  const action={overview:"workspaceOverview",memo:"notesList",stock:"stockList",tasks:"tasksList",money:"moneyList"}[tab]||"workspaceGet";
+  const d=await api(action,{workspaceId:id});
+  // Ignore late results after a tab/workspace switch or a newer refresh.
+  if(requestId!==state.tabRequestId || tab!==state.tab || Number(id)!==Number(selectedWorkspaceId())) return;
+  if(tab==="overview"){
     state.overview=d;
     renderOverview();
-  }else if(state.tab==="memo"){
-    const d=await api("notesList",{workspaceId:id}); state.notes=d.notes||[]; renderMemo();
-  }else if(state.tab==="stock"){
-    const d=await api("stockList",{workspaceId:id}); state.stock=d.items||[]; state.stockFields=d.customFields||[]; state.stockRecent=d.recent||[]; renderStock();
-  }else if(state.tab==="tasks"){
-    const d=await api("tasksList",{workspaceId:id}); state.tasks=d.tasks||[]; renderTasks();
-  }else if(state.tab==="money"){
-    const d=await api("moneyList",{workspaceId:id}); state.money=d; renderMoney();
+  }else if(tab==="memo"){
+    state.notes=d.notes||[];
+    renderMemo();
+  }else if(tab==="stock"){
+    state.stock=d.items||[];
+    state.stockFields=d.customFields||[];
+    state.stockCategories=(d.categories||[]).map(c=>String(c.name||c)).filter(Boolean);
+    state.stockRecent=d.recent||[];
+    renderStock();
+  }else if(tab==="tasks"){
+    state.tasks=d.tasks||[];
+    renderTasks();
+  }else if(tab==="money"){
+    state.money=d;
+    renderMoney();
   }else{
-    const d=await api("workspaceGet",{workspaceId:id}); state.workspace=d.workspace; state.members=d.members||[]; renderMembers();
+    state.workspace=d.workspace;
+    state.members=d.members||[];
+    renderMembers();
   }
 }
 
 function topAction(label, action){
   return `<div class="row between"><h2>${esc(label)}</h2><button class="primary" data-action="${action}">＋ 追加</button></div>`;
+}
+
+function inviteInbox(){
+  const invites=state.boot?.invites||[];
+  if(!invites.length) return "";
+  return `<article class="card invite-card"><div class="row between"><div class="card-title">届いている招待</div><span class="badge">${invites.length}件</span></div>
+    ${invites.map(i=>`<div class="row between invite-row"><span>${esc(i.workspace_icon||"📁")} ${esc(i.workspace_name)}</span><span class="row"><button class="primary small" data-action="accept-invite" data-id="${Number(i.id)}" data-workspace-id="${Number(i.workspace_id)}">参加</button><button class="danger small" data-action="decline-invite" data-id="${Number(i.id)}">辞退</button></span></div>`).join("")}</article>`;
 }
 
 function renderOverview(){
@@ -381,6 +429,8 @@ function renderOverview(){
 
   $("#content").innerHTML=`
     <div class="row between"><h2>概要</h2><span class="badge">${esc(workspaceTypeLabel(state.workspace.workspace_type))}</span></div>
+
+    ${inviteInbox()}
 
     <div class="overview-grid">
       <button class="overview-stat" data-go-tab="memo">
@@ -621,8 +671,37 @@ function manageExtras(){
   });
 }
 
+function stockCategoryNames(extra=''){
+  return [...new Set(['general',...state.stockCategories,
+    ...state.stock.map(item=>String(item.category||'general')), String(extra||'')].filter(Boolean))].sort(textCompare);
+}
+
+function stockCategoryField(current='general'){
+  return `<div class="field"><label>カテゴリ</label><select name="category" required>
+    ${stockCategoryNames(current).map(name=>`<option value="${esc(name)}" ${name===current?'selected':''}>${esc(name==='general'?'一般 (general)':name)}</option>`).join('')}
+  </select><small class="muted">新しいカテゴリは在庫画面の「カテゴリ管理」で先に作成してください。</small></div>`;
+}
+
+function manageStockCategories(){
+  if(!canManage()) return;
+  const categories = state.stockCategories.filter(x=>x!=='general');
+  viewModal('在庫カテゴリ管理', `<div class="muted">同じBASE内で共有されます。使用中のカテゴリは削除できません。</div>
+    <div class="actions"><button type="button" class="primary" id="createStockCategory">＋ カテゴリを作成</button></div>
+    ${categories.length ? categories.map(name=>`<article class="card compact-card"><div class="row between"><strong>${esc(name)}</strong>
+      <button type="button" class="danger small" data-stock-category-delete="${esc(name)}">削除</button></div></article>`).join('') : '<div class="empty">登録したカテゴリはありません。</div>'}`);
+  $('#createStockCategory').onclick=()=>{
+    modal('在庫カテゴリを作成', field('category','カテゴリ名','','text','required maxlength="64"'),
+      async fd=>{await api('stockCategoryCreate',{workspaceId:selectedWorkspaceId(),name:fd.get('category')});await loadTab();return true;});
+  };
+  document.querySelectorAll('[data-stock-category-delete]').forEach(button=>button.onclick=()=>{
+    const name=button.dataset.stockCategoryDelete;
+    modal('カテゴリを削除',`<div class="muted">「${esc(name)}」を削除します。使用中のカテゴリは削除できません。</div>`,
+      async()=>{await api('stockCategoryDelete',{workspaceId:selectedWorkspaceId(),name});await loadTab();return true;},'削除');
+  });
+}
+
 function renderStock(){
-  const categories=[...new Set(state.stock.map(i=>String(i.category||"general")).filter(Boolean))].sort(textCompare);
+  const categories=stockCategoryNames();
   const query=state.stockQuery.trim().toLowerCase();
   let rows=state.stock.filter(i=>{
     if(state.stockFilter==="low"&&num(i.quantity)>num(i.minimum_quantity)) return false;
@@ -646,7 +725,7 @@ function renderStock(){
 
   const visible=rows.slice(0,state.stockLimit);
   $("#content").innerHTML=`
-    <div class="row between"><h2>在庫</h2>${canManage()?'<span class="row"><button class="secondary small" data-action="manage-stock-fields">項目設定</button><button class="primary" data-action="new-stock">＋ 追加</button></span>':""}</div>
+    <div class="row between"><h2>在庫</h2>${canManage()?'<span class="row"><button class="secondary small" data-action="manage-stock-categories">カテゴリ管理</button><button class="secondary small" data-action="manage-stock-fields">項目設定</button><button class="primary" data-action="new-stock">＋ 追加</button></span>':""}</div>
     <div class="toolbar">
       <input id="stockSearch" class="search-input" placeholder="在庫を検索" value="${esc(state.stockQuery)}">
       <div class="filter-group">
@@ -716,7 +795,7 @@ function renderStock(){
 
 function newStock(){
   modal("在庫品目を追加",
-    field("name","品名")+field("category","カテゴリ","general")+
+    field("name","品名")+stockCategoryField("general")+
     `<div class="split">${field("quantity","初期数量","0","number",'min="0" max="1000000" step="1"')}${field("minimum","最低在庫","0","number",'min="0" max="1000000" step="1"')}</div>`+field("unit","単位","個")+extraForm(),
     async fd=>{await api("stockCreate",{workspaceId:selectedWorkspaceId(),name:fd.get("name"),category:fd.get("category"),quantity:Number(fd.get("quantity")),minimumQuantity:Number(fd.get("minimum")),unit:fd.get("unit"),customValues:extraValues(fd)});await loadTab();return true;});
 }
@@ -733,7 +812,7 @@ function customStock(item){
 }
 
 function configStock(item){
-  modal("在庫設定",field("name","品名",item.name)+field("category","カテゴリ",item.category||"general")+`<div class="split">${field("minimum","最低在庫",item.minimum_quantity,"number",'min="0" max="1000000" step="1"')}${field("unit","単位",item.unit)}</div>`+extraForm(item),
+  modal("在庫設定",field("name","品名",item.name)+stockCategoryField(item.category||"general")+`<div class="split">${field("minimum","最低在庫",item.minimum_quantity,"number",'min="0" max="1000000" step="1"')}${field("unit","単位",item.unit)}</div>`+extraForm(item),
     async fd=>{await api("stockConfigure",{workspaceId:selectedWorkspaceId(),id:Number(item.id),name:fd.get("name"),category:fd.get("category"),minimumQuantity:Number(fd.get("minimum")),unit:fd.get("unit"),customValues:extraValues(fd)});await loadTab();return true;});
 }
 
@@ -777,17 +856,25 @@ function taskDueMs(value){
   return d?d.getTime():null;
 }
 
+// UI-only filter. A finished task is never due soon even if its date is near.
+function taskDueWithinDays(task, now, days){
+  const due=taskDueMs(task?.due_at);
+  return task?.status!=="done" && due!==null && due>=now && due<now+days*86400000;
+}
+
 function renderTasks(){
   const myCid=state.boot?.user?.citizenid||"";
   const now=Date.now();
   const query=state.taskQuery.trim().toLowerCase();
   const overdueCount=state.tasks.filter(t=>t.status!=="done"&&taskDueMs(t.due_at)!==null&&taskDueMs(t.due_at)<now).length;
   const mineCount=state.tasks.filter(t=>t.status!=="done"&&t.assignee_citizenid===myCid).length;
+  const upcomingCount=state.tasks.filter(t=>taskDueWithinDays(t,now,7)).length;
 
   let rows=state.tasks.filter(t=>{
     if(!state.showCompleted&&t.status==="done") return false;
     if(state.taskFilter==="mine"&&t.assignee_citizenid!==myCid) return false;
     if(state.taskFilter==="overdue"&&!(t.status!=="done"&&taskDueMs(t.due_at)!==null&&taskDueMs(t.due_at)<now)) return false;
+    if(state.taskFilter==="upcoming"&&!taskDueWithinDays(t,now,7)) return false;
     if(!query) return true;
     return [t.title,t.details,t.assignee_name,t.assignee_citizenid,t.created_by_name,t.created_by].some(v=>String(v||"").toLowerCase().includes(query));
   });
@@ -818,6 +905,7 @@ function renderTasks(){
         <button class="filter-chip ${state.taskFilter==="all"?"active":""}" data-task-filter="all">すべて</button>
         <button class="filter-chip ${state.taskFilter==="mine"?"active":""}" data-task-filter="mine">自分 ${mineCount}</button>
         <button class="filter-chip ${state.taskFilter==="overdue"?"active":""}" data-task-filter="overdue">期限切れ ${overdueCount}</button>
+        <button class="filter-chip ${state.taskFilter==="upcoming"?"active":""}" data-task-filter="upcoming">7日以内 ${upcomingCount}</button>
       </div>
       <select id="taskSort" class="compact-select">
         <option value="due" ${state.taskSort==="due"?"selected":""}>期限が近い順</option>
@@ -914,6 +1002,11 @@ function renderMoney(){
     return dateMs(b.created_at)-dateMs(a.created_at);
   });
 
+  // Show filtered subtotals separately from the full-workspace accounting summary.
+  // Voided entries are audit records and must never affect these figures.
+  const activeRows=rows.filter(entry=>!entry.voided_at);
+  const filteredIncome=activeRows.reduce((sum,e)=>sum+(e.entry_type==="income"?num(e.amount):0),0);
+  const filteredExpense=activeRows.reduce((sum,e)=>sum+(e.entry_type==="expense"?num(e.amount):0),0);
   const visible=rows.slice(0,state.moneyLimit);
   $("#content").innerHTML=`
     <div class="row between"><h2>会計</h2><span class="row"><button class="secondary" data-action="money-calc">計算</button><button class="primary" data-action="new-money">＋ 記録</button></span></div>
@@ -925,12 +1018,12 @@ function renderMoney(){
     <div class="toolbar">
       <input id="moneySearch" class="search-input" placeholder="会計を検索" value="${esc(state.moneyQuery)}">
       <select id="moneyTypeFilter" class="compact-select">
-        <option value="all">収支すべて</option>
+        <option value="all" ${state.moneyType==="all"?"selected":""}>収支すべて</option>
         <option value="income" ${state.moneyType==="income"?"selected":""}>収入</option>
         <option value="expense" ${state.moneyType==="expense"?"selected":""}>支出</option>
       </select>
       <select id="moneyCategoryFilter" class="compact-select">
-        <option value="all">カテゴリすべて</option>
+        <option value="all" ${state.moneyCategory==="all"?"selected":""}>カテゴリすべて</option>
         ${categories.map(c=>`<option value="${esc(c)}" ${state.moneyCategory===c?"selected":""}>${esc(c)}</option>`).join("")}
       </select>
       <select id="moneySort" class="compact-select">
@@ -942,6 +1035,11 @@ function renderMoney(){
       <button id="toggleVoidedMoney" class="filter-chip ${state.showVoidedMoney?"active":""}">${state.showVoidedMoney?"取消済も表示":"取消済を隠す"}</button>
     </div>
     ${listMeta(entries.length,rows.length,visible.length)}
+    <div class="metric-grid" aria-label="現在の検索条件に一致する有効な会計記録の合計">
+      <div class="metric"><span>絞り込み後の差額（${activeRows.length}件）</span><strong>${yen(filteredIncome-filteredExpense)}</strong></div>
+      <div class="metric"><span>絞り込み後の収入</span><strong>${yen(filteredIncome)}</strong></div>
+      <div class="metric"><span>絞り込み後の支出</span><strong>${yen(filteredExpense)}</strong></div>
+    </div>
     ${visible.length?visible.map(e=>`
       <article class="card ${e.voided_at?"voided":""}">
         <div class="row between">
@@ -1335,7 +1433,6 @@ function calculatorDelete(calc){
 }
 
 function renderMembers(){
-  const invites=state.boot?.invites||[];
   const supportEligible=state.boot?.access?.supportEligible===true;
   const supportActive=state.boot?.access?.supportActive===true;
   const isAdmin=state.boot?.access?.admin===true;
@@ -1369,7 +1466,7 @@ function renderMembers(){
       </div>
     </article>`:""}
 
-    ${invites.length?`<article class="card"><div class="card-title">届いている招待</div>${invites.map(i=>`<div class="row between"><span>${esc(i.workspace_icon||"📁")} ${esc(i.workspace_name)}</span><span class="row"><button class="small" data-action="accept-invite" data-id="${i.id}">参加</button><button class="danger small" data-action="decline-invite" data-id="${i.id}">辞退</button></span></div>`).join("")}</article>`:""}
+    ${inviteInbox()}
 
     ${state.members.map(m=>`<article class="card">
       <div class="row between">
@@ -1389,7 +1486,7 @@ function renderMembers(){
 }
 
 function inviteMember(){
-  modal("メンバーを招待",field("citizenid","CSN / citizenid"),async fd=>{await api("workspaceInvite",{workspaceId:selectedWorkspaceId(),citizenid:fd.get("citizenid")});status("招待を作成しました。");return true;});
+  modal("メンバーを招待",field("citizenid","相手のCSN / citizenid","","text","required")+'<p class="muted">相手はBASEの概要に届く招待から参加できます。</p>',async fd=>{await api("workspaceInvite",{workspaceId:selectedWorkspaceId(),citizenid:fd.get("citizenid")});status("招待を作成しました。");return true;});
 }
 
 async function setMemberRole(citizenid,role){
@@ -1472,6 +1569,7 @@ function bindContent(){
       else if(a==="delete-note") confirmNoteDelete(state.notes.find(x=>Number(x.id)===id));
       else if(a==="new-stock") newStock();
       else if(a==="manage-stock-fields") manageExtras();
+      else if(a==="manage-stock-categories") manageStockCategories();
       else if(a==="stock-adjust") await adjustStock(state.stock.find(x=>Number(x.id)===id),Number(b.dataset.delta));
       else if(a==="stock-custom") customStock(state.stock.find(x=>Number(x.id)===id));
       else if(a==="stock-config") configStock(state.stock.find(x=>Number(x.id)===id));
@@ -1485,8 +1583,19 @@ function bindContent(){
       else if(a==="money-calc") await moneyCalculator();
       else if(a==="void-money") confirmMoneyVoid((state.money.entries||[]).find(x=>Number(x.id)===id));
       else if(a==="invite") inviteMember();
-      else if(a==="accept-invite"){await api("inviteAccept",{inviteId:id});await bootstrap(selectedWorkspaceId());}
-      else if(a==="decline-invite"){await api("inviteDecline",{inviteId:id});await bootstrap(selectedWorkspaceId());}
+      else if(a==="accept-invite"){
+        const d=await api("inviteAccept",{inviteId:id});
+        state.boot.workspaces=d.workspaces||[];
+        state.boot.invites=d.invites||[];
+        state.tab="overview";tabButtons();
+        await openWorkspace(Number(b.dataset.workspaceId));
+      }
+      else if(a==="decline-invite"){
+        const d=await api("inviteDecline",{inviteId:id});
+        state.boot.invites=d.invites||[];tabButtons();
+        if(state.tab==="overview") renderOverview();
+        else if(state.tab==="members") renderMembers();
+      }
       else if(a==="remove-member"){await api("workspaceRemoveMember",{workspaceId:selectedWorkspaceId(),citizenid:b.dataset.cid});await openWorkspace(selectedWorkspaceId());}
       else if(a==="set-role") await setMemberRole(b.dataset.cid,b.dataset.role);
       else if(a==="toggle-support") await toggleSupport(b.dataset.enabled==="1");
@@ -1504,5 +1613,46 @@ function bindContent(){
 
 $("#refreshBtn").onclick=()=>bootstrap(selectedWorkspaceId()).catch(()=>{});
 $("#newWorkspaceBtn").onclick=newWorkspace;
+const screenButton=$("#screenOpenBtn");
+screenButton.hidden=screenSurface==="expanded";
+screenButton.onclick=async()=>{
+  if($("#modal").open||pendingRequests){
+    status("入力を保存またはキャンセルし、読み込みが終わってから大画面を開いてください。",true);
+    return;
+  }
+  screenButton.disabled=true;
+  try{
+    await api("screenOpen",{workspaceId:selectedWorkspaceId(),tab:state.tab});
+    $(".app").inert=true;
+  }catch{}finally{screenButton.disabled=false;}
+};
+window.addEventListener("message",event=>{
+  if(screenSurface==="phone"&&event.data?.type==="baseScreenReturn"){
+    $(".app").inert=false;
+    bootstrap(selectedWorkspaceId()).catch(()=>{});
+  }
+  if(screenSurface==="expanded"&&event.source===window.parent&&event.origin===location.origin&&event.data?.type==="baseScreenCloseRequest"&&event.data.lease===screenLease){
+    requestScreenClose();
+  }
+});
+function requestScreenClose(){
+  if($("#modal").open||pendingRequests){
+    window.parent.postMessage({type:"baseScreenCloseBlocked",lease:screenLease},location.origin);
+    status("入力を保存またはキャンセルしてからスマホに戻ってください。",true);
+  }else api("screenClose").catch(()=>{});
+}
+document.addEventListener("keydown",event=>{
+  if(screenSurface==="expanded"&&event.key==="Escape"&&!$("#modal").open){
+    event.preventDefault();
+    requestScreenClose();
+  }
+});
 tabButtons();
-bootstrap().catch(()=>{});
+if(screenSurface==="expanded"){
+  const tab=screenParams.get("tab");
+  if(["overview","memo","stock","tasks","money","members"].includes(tab))state.tab=tab;
+  tabButtons();
+  bootstrap(Number(screenParams.get("workspaceId"))||undefined).then(()=>{
+    if(state.workspace)window.parent.postMessage({type:"baseScreenLoaded",lease:screenLease},location.origin);
+  }).catch(()=>{});
+}else bootstrap().catch(()=>{});

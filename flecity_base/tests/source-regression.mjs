@@ -29,7 +29,7 @@ const invite = handler("workspaceInvite");
 const accept = handler("inviteAccept");
 
 for (const [name, body] of Object.entries({ stockCreate: create, stockAdjust: adjust, workspaceInvite: invite, inviteAccept: accept })) {
-  requires(/MySQL\.startTransaction\(function\(query\)/, body, name + " is not atomic");
+  requires(/FlecityBaseDatabase\.Transaction\(function\(query\)/, body, name + " is not atomic");
   requires(/return false/, body, name + " cannot roll back");
 }
 requires(/FOR UPDATE/, adjust, "stockAdjust must lock the inventory row");
@@ -41,6 +41,7 @@ requires(/FOR UPDATE/, accept, "inviteAccept must lock the workspace row");
 requires(/INSERT INTO flecity_base_members/, accept, "inviteAccept must create a membership inside the transaction");
 requires(/status='accepted'/, accept, "inviteAccept must update invitation status");
 requires(/stock_txn/, main, "selftest must check oxmysql transaction API");
+requires(/result\[1\]/, database, "Transaction callback must unwrap mysql2 results");
 requires(/QBCore:Server:OnPlayerUnload/, main, "WEAZEL session must clear when a character unloads");
 requires(/QBCore:Server:OnJobUpdate/, main, "WEAZEL session must clear after job updates");
 requires(/row\.global_access = ctx\.globalMode and 1 or 0/, main, "global maintenance role was lost for joined BASEs");

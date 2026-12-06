@@ -503,7 +503,7 @@ handlers.workspaceInvite = function(source, data)
     ]]):format(expiryHours)
 
     local id, failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
         -- All invitations/acceptances for the workspace serialize on this row.
         local locked = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspace.id})
         if not locked or not locked[1] then return false end
@@ -547,7 +547,7 @@ handlers.inviteAccept = function(source, data)
     data = type(data) == 'table' and data or {}
     local inviteId = integer(data.inviteId, 1)
     local failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
         local rows = query([[
             SELECT workspace_id FROM flecity_base_invites
             WHERE id=? AND invitee_citizenid=? AND status='pending' AND expires_at>NOW()
@@ -803,6 +803,16 @@ handlers.notePin = function(source, data)
     return {ok=(tonumber(changed) or 0) > 0}
 end
 
+-- Stock categories are workspace-scoped and never alter existing stock or movement rows.
+local function stockCategoryValid(query, workspaceId, category)
+    if category == 'general' then return true end
+    local rows = query([[
+        SELECT name FROM flecity_base_stock_categories
+        WHERE workspace_id=? AND name=? LIMIT 1
+    ]], {workspaceId, category})
+    return rows ~= nil and rows[1] ~= nil
+end
+
 handlers.stockList = function(source, data)
     local ctx, err = sourceContext(source)
     if not ctx then return err end
@@ -836,7 +846,73 @@ handlers.stockList = function(source, data)
             item.custom_values[tostring(value.field_id)] = tostring(value.field_value or '')
         end
     end
-    return {ok=true, items=items, recent=recent, customFields=fieldList}
+    local categories = MySQL.query.await([[
+        SELECT name FROM flecity_base_stock_categories
+        WHERE workspace_id=? ORDER BY name ASC
+    ]], {workspace.id}) or {}
+    return {ok=true, items=items, recent=recent, customFields=fieldList, categories=categories}
+end
+
+handlers.stockCategoryCreate = function(source, data)
+    local ctx, err = sourceContext(source)
+    if not ctx then return err end
+    data = type(data) == 'table' and data or {}
+    local workspace, accessErr = requireManager(ctx, data.workspaceId)
+    if not workspace then return accessErr end
+    local name = clean(data.name, 64)
+    if name == '' then return {ok=false, error='CATEGORY_REQUIRED'} end
+    if name == 'general' then return {ok=false, error='CATEGORY_EXISTS'} end
+    local failure
+    local committed = FlecityBaseDatabase.Transaction(function(query)
+        local lock = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspace.id})
+        if not lock or not lock[1] then return false end
+        if stockCategoryValid(query, workspace.id, name) then
+            failure = 'CATEGORY_EXISTS'
+            return false
+        end
+        local counts = query('SELECT COUNT(*) AS total FROM flecity_base_stock_categories WHERE workspace_id=?', {workspace.id})
+        if (tonumber(counts and counts[1] and counts[1].total) or 0) >= 64 then
+            failure = 'CATEGORY_LIMIT'
+            return false
+        end
+        local added = query([[
+            INSERT INTO flecity_base_stock_categories (workspace_id, name, created_by)
+            VALUES (?, ?, ?)
+        ]], {workspace.id, name, ctx.citizenid})
+        return added ~= nil and tonumber(added.affectedRows) == 1
+    end)
+    if committed ~= true then return {ok=false, error=failure or 'SERVER_ERROR'} end
+    auditAccess(ctx, 'stock_category_create', workspace)
+    return {ok=true, name=name}
+end
+
+handlers.stockCategoryDelete = function(source, data)
+    local ctx, err = sourceContext(source)
+    if not ctx then return err end
+    data = type(data) == 'table' and data or {}
+    local workspace, accessErr = requireManager(ctx, data.workspaceId)
+    if not workspace then return accessErr end
+    local name = clean(data.name, 64)
+    if name == '' or name == 'general' then return {ok=false, error='CATEGORY_DEFAULT'} end
+    local failure
+    local committed = FlecityBaseDatabase.Transaction(function(query)
+        local lock = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspace.id})
+        if not lock or not lock[1] then return false end
+        local used = query('SELECT COUNT(*) AS total FROM flecity_base_stock_items WHERE workspace_id=? AND category=?', {workspace.id, name})
+        if (tonumber(used and used[1] and used[1].total) or 0) > 0 then
+            failure = 'CATEGORY_IN_USE'
+            return false
+        end
+        local deleted = query('DELETE FROM flecity_base_stock_categories WHERE workspace_id=? AND name=?', {workspace.id, name})
+        if not deleted or tonumber(deleted.affectedRows) ~= 1 then
+            failure = 'CATEGORY_NOT_FOUND'
+            return false
+        end
+        return true
+    end)
+    if committed ~= true then return {ok=false, error=failure or 'SERVER_ERROR'} end
+    auditAccess(ctx, 'stock_category_delete', workspace)
+    return {ok=true}
 end
 
 handlers.stockHistory = function(source, data)
@@ -883,7 +959,7 @@ handlers.stockCreate = function(source, data)
     -- The item and its initial movement must commit together. A failed history
     -- INSERT must not leave behind a stock record with undocumented quantity.
     local id, failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
         -- Serialize stock creations against the workspace row so the per-BASE
         -- item limit holds even if two managers submit at the same time.
         local lock = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspace.id})
@@ -891,6 +967,10 @@ handlers.stockCreate = function(source, data)
         local counts = query('SELECT COUNT(*) AS total FROM flecity_base_stock_items WHERE workspace_id=?', {workspace.id})
         if (tonumber(counts and counts[1] and counts[1].total) or 0) >= L.stockItemsPerWorkspace then
             failure = 'STOCK_LIMIT'
+            return false
+        end
+        if not stockCategoryValid(query, workspace.id, category) then
+            failure = 'CATEGORY_NOT_FOUND'
             return false
         end
         local created = query([[
@@ -930,7 +1010,7 @@ handlers.stockAdjust = function(source, data)
     local note = clean(data.note, L.shortText)
 
     local after, failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
         -- Lock the actual item row; parallel adjustments must not both read the
         -- same starting quantity. The lock lives until the movement is written.
         local items = query([[
@@ -999,10 +1079,17 @@ handlers.stockConfigure = function(source, data)
     if not extras then return {ok=false, error=extraErr} end
     local itemId = integer(data.id, 1)
     local failure
-    local committed = MySQL.startTransaction(function(query)
+    local committed = FlecityBaseDatabase.Transaction(function(query)
+        -- Match the workspace lock used by stock creation and category deletion.
+        local lock = query('SELECT id FROM flecity_base_workspaces WHERE id=? FOR UPDATE', {workspace.id})
+        if not lock or not lock[1] then return false end
         local item = query('SELECT id FROM flecity_base_stock_items WHERE id=? AND workspace_id=? FOR UPDATE', {itemId, workspace.id})
         if not item or not item[1] then
             failure = 'ITEM_NOT_FOUND'
+            return false
+        end
+        if not stockCategoryValid(query, workspace.id, category) then
+            failure = 'CATEGORY_NOT_FOUND'
             return false
         end
         local changed = query([[
@@ -1455,6 +1542,8 @@ local callbacks = {
     ['flecity_base:noteDelete'] = handlers.noteDelete,
     ['flecity_base:notePin'] = handlers.notePin,
     ['flecity_base:stockList'] = handlers.stockList,
+    ['flecity_base:stockCategoryCreate'] = handlers.stockCategoryCreate,
+    ['flecity_base:stockCategoryDelete'] = handlers.stockCategoryDelete,
     ['flecity_base:stockFieldsList'] = handlers.stockFieldsList,
     ['flecity_base:stockFieldCreate'] = handlers.stockFieldCreate,
     ['flecity_base:stockFieldToggle'] = handlers.stockFieldToggle,

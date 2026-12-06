@@ -14,6 +14,7 @@ button{cursor:pointer}
 h1{font-size:2rem;line-height:1;margin:.12rem 0 0;letter-spacing:-.05em}
 h2,h3,p{margin-top:0}
 .icon-button{border:0;background:#ffffffaa;border-radius:1rem;min-width:2.7rem;min-height:2.7rem;color:#2f463d;font-size:1.25rem;box-shadow:0 .25rem 1rem #30483a14}
+#screenOpenBtn[hidden]{display:none}
 .workspace-strip{display:flex;gap:.6rem;overflow-x:auto;padding:.1rem 0 .75rem;scrollbar-width:none}
 .workspace-strip::-webkit-scrollbar{display:none}
 .workspace-pill{border:0;border-radius:1.2rem;background:#ffffffa6;padding:.7rem .9rem;white-space:nowrap;color:#40554c}
@@ -134,3 +135,17 @@ pre.note-body{white-space:pre-wrap;font:inherit;margin:.7rem 0 0;line-height:1.5
 .stock-extra-summary{margin-top:.4rem;line-height:1.5;overflow-wrap:anywhere}
 .field .check-row{display:flex;align-items:center;gap:.65rem;min-height:2.4rem}
 .field .check-row input{width:auto;flex:none;min-width:1rem;min-height:1rem}
+
+.invite-card{border-color:#a7cbbb;background:#f1f8f3}
+.invite-row{padding:.65rem 0;border-top:.0625rem solid #dbe9df;overflow-wrap:anywhere}
+.invite-row:first-of-type{border-top:0}
+
+@media(min-width:60rem){
+  :root{font-size:1rem}
+  .app{width:min(100%,80rem);margin:auto;padding:2rem 2rem 5rem}
+  .content{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .content>.row:first-child,.content>.toolbar,.content>.list-meta,.content>.section-title,.content>.overview-grid,.content>.invite-card,.content>.empty,.content>.load-more{grid-column:1/-1}
+  .overview-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  dialog{width:min(90vw,42rem)}
+  .floating{right:max(2rem,calc((100vw - 80rem)/2 + 2rem))}
+}
